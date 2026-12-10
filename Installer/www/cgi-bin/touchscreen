@@ -1,0 +1,149 @@
+#!/bin/ash
+# Single-tap input for the Adventurer 4's 32-bit ARM TSC2007 touchscreen.
+set -f
+export LC_ALL=C
+bb=/opt/services/bin/busybox
+framebuffer=/dev/fb0
+input=/dev/input/event0
+calibration=/opt/tslib-1.4/etc/pointercal
+
+reply() {
+    printf 'HTTP/1.0 %s\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n' "$1"
+    exit 0
+}
+
+supported() {
+    [ "$("$bb" uname -m)" = armv7l ] &&
+    [ -c "$input" ] && [ -w "$input" ] &&
+    [ "$(cat /sys/class/input/event0/device/name)" = 'TSC2007 Touchscreen' ] &&
+    [ -c "$framebuffer" ] && [ -r "$framebuffer" ] &&
+    [ "$(cat /sys/class/graphics/fb0/stride)" = 1600 ] &&
+    "$bb" fbset -fb "$framebuffer" | "$bb" awk '
+        $1 == "geometry" { size = ($2 == 800 && $3 == 480 && $4 == 800 && $5 == 480 && $6 == 16) }
+        $1 == "rgba" { rgb565 = ($2 == "5/11,6/5,5/0,0/0") }
+        END { exit !(size && rgb565) }'
+}
+
+# Invert tslib's affine transform. Each output line is one input report, encoded
+# as printf escapes since a shell variable cannot hold the binary event records.
+touch_reports() {
+    "$bb" tr -d '\000' < "$calibration" | "$bb" awk -v x="$1" -v y="$2" '
+        function le16(n) { return sprintf("\\0%03o\\0%03o", n % 256, int(n / 256)) }
+        function event(type, code, value) {
+            return timestamp le16(type) le16(code) le16(value) le16(0)
+        }
+        NR == 1 && NF == 7 {
+            for (i = 1; i <= 7; i++) if ($i !~ /^-?[0-9]+$/) exit 1
+            det = $1 * $5 - $2 * $4
+            if (det == 0 || $7 <= 0) exit 1
+            px = $7 * x - $3
+            py = $7 * y - $6
+            rx = (px * $5 - py * $2) / det
+            ry = ($1 * py - $4 * px) / det
+            if (rx <= -0.5 || ry <= -0.5 || rx >= 4095.5 || ry >= 4095.5) exit 1
+            valid = 1
+        }
+        END {
+            if (!valid || NR != 1) exit 1
+            timestamp = le16(0) le16(0) le16(0) le16(0)
+            sync = event(0, 0, 0)
+            print event(3, 0, int(rx + 0.5)) event(3, 1, int(ry + 0.5)) event(1, 330, 1) event(3, 24, 1) sync
+            print event(3, 24, 0) event(1, 330, 0) sync
+        }'
+}
+
+# Hash the same clipped 49x49 region as the browser. Check the byte count as
+# well as the CRC so a short framebuffer read cannot authorize a tap.
+region_matches() {
+    local left=$((x - 24)) right=$((x + 25)) top=$((y - 24)) bottom=$((y + 25))
+    [ "$left" -ge 0 ] || left=0
+    [ "$right" -le 800 ] || right=800
+    [ "$top" -ge 0 ] || top=0
+    [ "$bottom" -le 480 ] || bottom=480
+    local checksum
+    checksum=$("$bb" hexdump -v -s "$((top * 1600))" -n "$(((bottom - top) * 1600))" \
+        -e '1600/1 "%02x" "\n"' "$framebuffer" |
+        "$bb" cut -c "$((left * 4 + 1))-$((right * 4))" | "$bb" tr -d '\n' | "$bb" cksum)
+    [ "$checksum" = "$region $(((bottom - top) * (right - left) * 4))" ]
+}
+
+# Stage both reports before touching evdev. An empty or short printf must
+# fail the request even when the missing bytes belong to the release.
+prepare_report() {
+    "$bb" printf '%b' "$1" > "$2" && [ "$("$bb" wc -c < "$2")" -eq "$3" ]
+}
+
+finish_tap() {
+    local status=$1
+    trap '' HUP INT TERM
+    if [ "$release_needed" = yes ]; then
+        "$bb" dd if="$report_dir/release" bs=48 count=1 >&3 2>/dev/null || status=1
+    fi
+    "$bb" rm -rf "$report_dir"
+    exit "$status"
+}
+
+case "$REQUEST_METHOD" in
+    GET)
+        supported && touch_reports 399 239 >/dev/null || reply '503 Service Unavailable'
+        printf 'HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 768000\r\nCache-Control: no-store\r\n\r\n'
+        exec "$bb" dd if="$framebuffer" bs=768000 count=1 2>/dev/null
+        ;;
+    POST) ;;
+    *) reply '405 Method Not Allowed' ;;
+esac
+
+# BusyBox httpd 1.27 forwards Referer on this printer, but may omit Origin.
+# The dedicated content type also prevents a cross-site HTML form submission.
+[ "$CONTENT_TYPE" = application/x-ad4-touch ] || reply '415 Unsupported Media Type'
+case "$HTTP_HOST" in ''|*[!a-zA-Z0-9.:-]*) reply '403 Forbidden' ;; esac
+scheme=http
+[ "$HTTPS" != on ] || scheme=https
+origin="$scheme://$HTTP_HOST"
+case "$HTTP_ORIGIN" in
+    "$origin") ;;
+    '') case "$HTTP_REFERER" in
+            "$origin/"*) ;;
+            *) reply '403 Forbidden' ;;
+        esac ;;
+    *) reply '403 Forbidden' ;;
+esac
+case "$CONTENT_LENGTH" in ''|*[!0-9]*|???*) reply '400 Bad Request' ;; esac
+[ "$CONTENT_LENGTH" -le 32 ] || reply '400 Bad Request'
+body=$("$bb" dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+[ "${#body}" -eq "$CONTENT_LENGTH" ] || reply '400 Bad Request'
+case "$body" in *[!a-z0-9\&=]*) reply '400 Bad Request' ;; esac
+printf '%s\n' "$body" | "$bb" grep -Eq '^x=(0|[1-9][0-9]{0,2})&y=(0|[1-9][0-9]{0,2})&region=(0|[1-9][0-9]{0,9})$' || reply '400 Bad Request'
+x=${body%%&*}; x=${x#x=}
+y=${body#*&y=}; y=${y%%&*}
+region=${body##*&region=}
+[ "$x" -lt 800 ] && [ "$y" -lt 480 ] && "$bb" awk -v crc="$region" 'BEGIN {exit !(crc <= 4294967295)}' || reply '400 Bad Request'
+supported || reply '503 Service Unavailable'
+reports=$(touch_reports "$x" "$y") || reply '503 Service Unavailable'
+set -- $reports
+[ "$#" -eq 2 ] || reply '503 Service Unavailable'
+
+# Lock the input device across CGI processes. Closing fd 3 releases the lock,
+# including on process exit; another request must never queue an old tap.
+(
+    exec 3>"$input" || exit 1
+    "$bb" flock -n 3 || exit 2
+    release_needed=no
+    report_dir=$("$bb" mktemp -d /tmp/ad4-touch.XXXXXX) || exit 1
+    trap 'finish_tap $?' EXIT
+    trap 'exit 1' HUP INT TERM
+    prepare_report "$1" "$report_dir/press" 80 || exit 1
+    prepare_report "$2" "$report_dir/release" 48 || exit 1
+    region_matches || exit 3
+    # The kernel expects whole input_event records. Write each report as one block
+    # and attempt the release even if the press or the delay fails.
+    release_needed=yes
+    "$bb" dd if="$report_dir/press" bs=80 count=1 >&3 2>/dev/null || exit 1
+    "$bb" usleep 10000 || exit 1
+)
+case "$?" in
+    0) reply '204 No Content' ;;
+    2) reply '409 Conflict' ;;
+    3) reply '412 Precondition Failed' ;;
+    *) reply '503 Service Unavailable' ;;
+esac
