@@ -14,6 +14,25 @@ This project contains a set of scripts trying to provide additional features and
   
 ![Mobile](Images/Mobile-ADV4-Dashboard.png)
 
+### Touch the printer screen from a browser
+
+Open the dashboard directly and select **Enable touch** below the live camera.
+The red outline shows that a click or a single tap will operate the printer.
+Select **Disable touch** to return to viewing. Opening the page or returning
+to a hidden tab starts in view-only mode. Touch works during a print as well as
+when idle, so use this dashboard on a trusted LAN.
+
+The dashboard checks the area around your tap against the current LCD before
+sending it. If that area changed, check the refreshed screen and tap again.
+After a tap is accepted, the dashboard waits for the tapped area to change
+before accepting another tap. If it still looks the same after five seconds,
+the dashboard returns to view-only mode. Check the screen before enabling touch again.
+If the connection drops after a tap, check the printer screen before trying again.
+Touch requires the Adventurer 4's 800 × 480 RGB565 framebuffer, TSC2007
+touchscreen and tslib calibration. If touch is unavailable, the LCD preview
+continues using the existing `menu.fb` feed. Touch was tested on one Adventurer 4
+reporting firmware v2.2.4.
+
 # ATTENTION (PROCEED AT YOUR OWN RISK)
 While this installer package will add a SSH and HTTPD Services to your printer and modifies the root password to `flashforge` it does this by modifying the `auto_run.sh` script file which is used by the printer to manages updates and execute your printer's official software.
 
