@@ -5,8 +5,9 @@
     <meta charset='utf-8'>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
-    <link rel="stylesheet" href="/css/global.css?version=2">
-    <script type="text/javascript" src="/script/global.js?version=3"></script>
+    <link rel="stylesheet" href="/css/global.css?version=5">
+    <script type="text/javascript" src="/script/global.js?version=4"></script>
+    <script src="/script/touchscreen.js?version=2"></script>
 </head>
 
 <body>
@@ -21,12 +22,16 @@
             <button id="btnToggleLight" type="button" onclick="onToggleLight()">Toggle Light</button>
             <button id="btnUpload" type="button" onclick="onPrintUpload()">Upload File</button>
             <button id="btnBrowse" type="button" onclick="onPrintBrowse()">Browse Files</button>
+            <button id="btnTouch" type="button" aria-pressed="false" aria-controls="touchScreen">Enable touch</button>
 
             <!-- File Upload Dialog -->
             <input type="file" id="uploadFile" style="display:none" accept=".gcode, .gx"/>
         </div>
         <div id="colTouchScreen" class="responsive-column">
-            <canvas id="touchScreen"></canvas>
+            <div class="touch-panel">
+                <canvas id="touchScreen" width="480" height="800" aria-label="Printer touchscreen"></canvas>
+                <div id="touchFeedback" role="status"></div>
+            </div>
         </div>
     </div>
 	<div class="breakpoint-label"></div>
